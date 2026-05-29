@@ -18,7 +18,7 @@ from typing import Optional
 
 import structlog
 
-from app.config.settings import settings
+from app.config import settings
 
 
 class SecretsManagerService:

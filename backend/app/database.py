@@ -37,9 +37,9 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
             raise
 
 async def init_db():
+    import app.models  # noqa: F401 — registra todos los modelos en Base.metadata
     async with engine.begin() as conn:
-        from app.models import Base as ModelBase
-        await conn.run_sync(ModelBase.metadata.create_all)
+        await conn.run_sync(Base.metadata.create_all)
     logger.info("database.initialized")
 
 async def close_db():

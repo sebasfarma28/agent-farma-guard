@@ -11,7 +11,7 @@ from .retest import Retest, RetestStatus
 from .slack_notification import SlackNotification, NotificationStatus
 from .audit_log import AuditLog
 from .user import User
-from .role import Role as RoleModel
+from .role import RoleModel
 from .policy import Policy
 
 __all__ = [

@@ -7,7 +7,7 @@ WORKDIR /app
 
 # Instalar dependencias primero (aprovechar cache de capas)
 COPY package*.json ./
-RUN npm ci --only=production=false
+RUN npm install
 
 # Copiar el codigo fuente y compilar
 COPY . .

@@ -15,7 +15,7 @@ from typing import Optional
 import anthropic
 import structlog
 
-from app.config.settings import settings
+from app.config import settings
 from app.core.security import sanitize_text_for_output
 from app.core.exceptions import LLMError
 

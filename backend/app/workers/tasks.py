@@ -1,4 +1,5 @@
 from app.workers.celery_app import celery_app
+from app.config import settings
 import structlog
 
 logger = structlog.get_logger()
@@ -25,16 +26,17 @@ async def _run_orchestrator(scan_id: str):
     from app.services.audit_service import AuditService
     from app.services.github_service import GitHubService
     from app.services.slack_service import SlackService
-    async with AsyncSessionLocal() as db:
-        agent = OrchestratorAgent(
-            db=db,
-            llm_service=LLMService(),
-            audit_service=AuditService(),
-            github_service=GitHubService(),
-            slack_service=SlackService(),
-            settings=settings,
-        )
-        await agent.run(scan_id)
+    # Pasamos la factory AsyncSessionLocal para que el orquestador
+    # abra/cierre sesiones según necesite (async with self.db() as session)
+    agent = OrchestratorAgent(
+        db=AsyncSessionLocal,
+        llm_service=LLMService(),
+        audit_service=AuditService(),
+        settings=settings,
+    )
+    agent.github = GitHubService()
+    agent.slack = SlackService()
+    await agent.run(scan_id)
 
 @celery_app.task(bind=True, max_retries=2, queue="reporting")
 def send_slack_notification(self, notification_id: str):

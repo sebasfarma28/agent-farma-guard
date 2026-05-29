@@ -41,10 +41,10 @@ from .base import (
 # from app.models.enums import RemediationStatus, ScanStatus
 # from app.agents.sast_agent import SASTAgent
 # from app.agents.secrets_agent import SecretsAgent
-# from app.agents.dependency_agent import DependencyAgent
+# from app.agents.dependencies_agent import DependenciesAgent
 # from app.agents.governance_agent import GovernanceAgent
 # from app.agents.remediation_agent import RemediationAgent
-# from app.utils.text import sanitize_text_for_output
+# from app.core.security import sanitize_text_for_output
 
 MAX_FINDINGS_PER_SCAN = 1_000
 
@@ -123,7 +123,7 @@ Your responsibilities:
 
                 repo_row = (
                     await session.execute(
-                        select(Repository).where(Repository.id == scan_row.repository_id)
+                        select(Repository).where(Repository.id == scan_row.repo_id)
                     )
                 ).scalar_one_or_none()
                 if repo_row is None:
@@ -162,7 +162,36 @@ Your responsibilities:
             sandbox_path = tempfile.mkdtemp(prefix=f"secureguard_{scan_id}_")
 
             # 6. Detect languages ------------------------------------------
-            repo_path = repo_row.local_path or sandbox_path
+            # Clonar repo con autenticacion GitHub App
+            try:
+                import subprocess as _sp
+                _token = ""
+                if hasattr(self, "github") and self.github:
+                    from app.models.organization import Organization as _Org
+                    from sqlalchemy import select as _sel
+                    async with self.db() as _s:
+                        _org = (await _s.execute(_sel(_Org).where(_Org.id == repo_row.org_id))).scalar_one_or_none()
+                    if _org and _org.github_installation_id:
+                        try:
+                            _token = await self.github.get_installation_token(_org.github_installation_id)
+                        except Exception as _te:
+                            self.logger.warning("get_token.failed", error=str(_te))
+                if _token:
+                    _auth_url = "https://x-access-token:" + _token + "@github.com/" + repo_row.full_name + ".git"
+                else:
+                    _auth_url = repo_row.clone_url or ("https://github.com/" + repo_row.full_name + ".git")
+                _branch = scan_row.branch or repo_row.default_branch or "main"
+                _r = _sp.run(
+                    ["git", "clone", "--depth", "1", "--branch", _branch, _auth_url, sandbox_path],
+                    capture_output=True, timeout=180,
+                    env={"GIT_TERMINAL_PROMPT": "0", "HOME": "/tmp", "PATH": "/usr/bin:/bin:/usr/local/bin"})
+                if _r.returncode != 0:
+                    self.logger.error("clone.failed", stderr=_r.stderr.decode()[:300])
+                else:
+                    self.logger.info("clone.success", repo=repo_row.full_name)
+            except Exception as _ce:
+                self.logger.error("clone.exception", error=str(_ce))
+            repo_path = sandbox_path
             languages = self._detect_languages(repo_path)
             self.logger.info("languages.detected", languages=languages)
 
@@ -174,9 +203,9 @@ Your responsibilities:
                 commit_sha=scan_row.commit_sha or "",
                 branch=scan_row.branch or "main",
                 languages=languages,
-                installation_id=repo_row.installation_id,
+                installation_id=0,
                 repo_full_name=repo_row.full_name,
-                policy=repo_row.policy or {},
+                policy=repo_row.settings or {},
             )
 
             # 8. Run analysis agents in sequence ---------------------------
@@ -197,7 +226,7 @@ Your responsibilities:
                 ).scalar_one()
                 repo_obj = (
                     await session.execute(
-                        select(Repository).where(Repository.id == scan_row.repository_id)
+                        select(Repository).where(Repository.id == scan_row.repo_id)
                     )
                 ).scalar_one()
                 await self._persist_findings(all_findings, scan_obj, repo_obj, session)
@@ -210,7 +239,7 @@ Your responsibilities:
                 ).scalar_one()
                 repo_obj = (
                     await session.execute(
-                        select(Repository).where(Repository.id == scan_row.repository_id)
+                        select(Repository).where(Repository.id == scan_row.repo_id)
                     )
                 ).scalar_one()
                 await self._coordinate_remediations(scan_obj, repo_obj, context, session)
@@ -272,9 +301,9 @@ Your responsibilities:
         return await agent.execute(context)
 
     async def _run_dependencies(self, context: AgentContext) -> AgentResult:
-        from app.agents.dependency_agent import DependencyAgent  # noqa: PLC0415
+        from app.agents.dependencies_agent import DependenciesAgent  # noqa: PLC0415
 
-        agent = DependencyAgent(
+        agent = DependenciesAgent(
             db=self.db,
             llm_service=self.llm_service,
             audit_service=self.audit_service,
@@ -316,7 +345,7 @@ Your responsibilities:
     ) -> None:
         """Insert Finding rows into the database, capped at MAX_FINDINGS_PER_SCAN."""
         from app.models import Finding  # noqa: PLC0415
-        from app.utils.text import sanitize_text_for_output  # noqa: PLC0415
+        from app.core.security import sanitize_text_for_output  # noqa: PLC0415
 
         capped = findings[:MAX_FINDINGS_PER_SCAN]
         if len(findings) > MAX_FINDINGS_PER_SCAN:
@@ -333,7 +362,7 @@ Your responsibilities:
             finding = Finding(
                 id=str(uuid.uuid4()),
                 scan_id=str(scan.id),
-                repository_id=str(repo.id),
+                repo_id=str(repo.id),
                 title=sanitize_text_for_output(raw.get("title", "Untitled")),
                 description=sanitize_text_for_output(raw.get("description", "")),
                 severity=raw.get("severity", "info"),

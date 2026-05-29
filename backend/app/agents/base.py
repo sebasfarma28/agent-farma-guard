@@ -122,13 +122,29 @@ class BaseAgent:
             )
             return
         try:
-            await self.audit_service.log(
-                agent=self.AGENT_NAME,
-                action=action,
-                resource_id=resource_id,
-                details=details,
-                result=result,
-            )
+            if callable(self.db):
+                # self.db es una factory — abrir sesión efímera para el audit
+                async with self.db() as _audit_session:
+                    await self.audit_service.log(
+                        db=_audit_session,
+                        agent_name=self.AGENT_NAME,
+                        action=action,
+                        resource_type='agent',
+                        resource_id=resource_id,
+                        details=details,
+                        result=result,
+                    )
+                    await _audit_session.commit()
+            else:
+                await self.audit_service.log(
+                    db=self.db,
+                    agent_name=self.AGENT_NAME,
+                    action=action,
+                    resource_type='agent',
+                    resource_id=resource_id,
+                    details=details,
+                    result=result,
+                )
         except Exception as exc:  # noqa: BLE001
             self.logger.error(
                 "audit_log_failed",

@@ -19,7 +19,7 @@ import jwt
 import structlog
 from github import Auth, Github, GithubIntegration
 
-from app.config.settings import settings
+from app.config import settings
 from app.core.exceptions import MergeNotAllowed, LLMError
 
 
@@ -45,9 +45,9 @@ class GitHubService:
         """Generate a short-lived JWT signed with the GitHub App private key."""
         now = int(time.time())
         payload = {
-            "iss": self.app_id,
-            "iat": now - 60,   # issued 60 s in the past to cover clock skew
-            "exp": now + 600,  # valid for 10 minutes (GitHub max)
+            "iss": str(self.app_id),  # PyJWT >= 2.x requiere string
+            "iat": now - 60,
+            "exp": now + 600,
         }
         token: str = jwt.encode(payload, self.private_key, algorithm="RS256")
         return token

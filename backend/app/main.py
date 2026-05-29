@@ -77,9 +77,10 @@ async def generic_exception_handler(request: Request, exc: Exception):
     )
 
 # Routers
-from app.api.routes import health, organizations, repositories, scans, findings, pull_requests, audit, webhooks, slack, policies
+from app.api.routes import health, organizations, repositories, scans, findings, pull_requests, audit, webhooks, slack, policies, auth
 
 app.include_router(health.router, tags=["Health"])
+app.include_router(auth.router, prefix="/api/v1", tags=["Auth"])
 app.include_router(organizations.router, prefix="/api/v1", tags=["Organizations"])
 app.include_router(repositories.router, prefix="/api/v1", tags=["Repositories"])
 app.include_router(scans.router, prefix="/api/v1", tags=["Scans"])

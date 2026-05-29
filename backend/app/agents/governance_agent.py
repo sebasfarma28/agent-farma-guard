@@ -15,7 +15,7 @@ from typing import Any
 
 from app.agents.base import BaseAgent, AgentResult
 from app.models.finding import Finding, FindingSeverity, FindingStatus
-from app.exceptions import MergeNotAllowed, RepositoryNotAllowed, PolicyViolation
+from app.core.exceptions import MergeNotAllowed, RepositoryNotAllowed, PolicyViolation
 
 logger = logging.getLogger(__name__)
 
