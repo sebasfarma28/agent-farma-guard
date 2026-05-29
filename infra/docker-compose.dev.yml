@@ -1,0 +1,50 @@
+version: "3.9"
+
+# Override para desarrollo local con hot-reload
+# Uso: docker-compose -f infra/docker-compose.yml -f infra/docker-compose.dev.yml up --build
+
+services:
+  backend:
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    volumes:
+      - ../backend:/app
+      - ../backend/secrets:/app/secrets:ro
+    ports:
+      - "8000:8000"
+    environment:
+      DEBUG: "true"
+      LOG_LEVEL: DEBUG
+      ENVIRONMENT: development
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-secureguard}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      SECRET_KEY: ${SECRET_KEY:-dev-secret-key-not-for-production}
+      GITHUB_APP_ID: ${GITHUB_APP_ID:-0}
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-dev-webhook-secret}
+      GITHUB_PRIVATE_KEY_PATH: /app/secrets/github-private-key.pem
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN:-xoxb-dev}
+      SLACK_SIGNING_SECRET: ${SLACK_SIGNING_SECRET:-dev-signing}
+      CELERY_BROKER_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD}@redis:6379/1
+
+  frontend:
+    ports:
+      - "3000:3000"
+    environment:
+      CHOKIDAR_USEPOLLING: "true"
+      WATCHPACK_POLLING: "true"
+      NODE_ENV: development
+      VITE_API_URL: http://localhost:8000
+
+  postgres:
+    ports:
+      - "5432:5432"
+
+  redis:
+    ports:
+      - "6379:6379"
+
+  # En dev se accede directamente a los puertos — nginx no se levanta
+  nginx:
+    profiles:
+      - disabled

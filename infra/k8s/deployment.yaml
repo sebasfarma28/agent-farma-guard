@@ -1,0 +1,427 @@
+---
+# ============================================================
+# Namespace
+# ============================================================
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: secureguard
+  labels:
+    app.kubernetes.io/name: secureguard
+    app.kubernetes.io/managed-by: kubectl
+
+---
+# ============================================================
+# ConfigMap — variables no sensibles
+# ============================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: secureguard-config
+  namespace: secureguard
+data:
+  LOG_LEVEL: "INFO"
+  LLM_MODEL: "claude-opus-4-5"
+  ENVIRONMENT: "production"
+  MAX_SCAN_WORKERS: "4"
+  CELERY_BROKER_URL: "redis://redis-svc:6379/0"
+  CELERY_RESULT_BACKEND: "redis://redis-svc:6379/1"
+  REDIS_URL: "redis://redis-svc:6379/0"
+  DATABASE_HOST: "postgres-svc"
+  DATABASE_PORT: "5432"
+  DATABASE_NAME: "secureguard"
+
+---
+# ============================================================
+# Deployment — backend (FastAPI)
+# ============================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: secureguard-backend
+  namespace: secureguard
+  labels:
+    app: secureguard-backend
+    app.kubernetes.io/component: backend
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: secureguard-backend
+  template:
+    metadata:
+      labels:
+        app: secureguard-backend
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+        - name: backend
+          image: ghcr.io/OWNER/secureguard-backend:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8000
+              name: http
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          envFrom:
+            - secretRef:
+                name: secureguard-secrets
+            - configMapRef:
+                name: secureguard-config
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          securityContext:
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: secrets-volume
+              mountPath: /app/secrets
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: secrets-volume
+          secret:
+            secretName: secureguard-github-key
+
+---
+# ============================================================
+# Deployment — worker-sast (Celery: SAST, secrets, deps)
+# ============================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: secureguard-worker-sast
+  namespace: secureguard
+  labels:
+    app: secureguard-worker-sast
+    app.kubernetes.io/component: worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: secureguard-worker-sast
+  template:
+    metadata:
+      labels:
+        app: secureguard-worker-sast
+    spec:
+      securityContext:
+        runAsUser: 0  # Necesario para docker.sock
+      containers:
+        - name: worker-sast
+          image: ghcr.io/OWNER/secureguard-backend:latest
+          imagePullPolicy: Always
+          command:
+            - celery
+            - -A
+            - app.workers.celery_app
+            - worker
+            - --queues
+            - sast,secrets,dependencies
+            - --concurrency
+            - "2"
+            - --loglevel
+            - info
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+          envFrom:
+            - secretRef:
+                name: secureguard-secrets
+            - configMapRef:
+                name: secureguard-config
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: docker-sock
+              mountPath: /var/run/docker.sock
+            - name: secrets-volume
+              mountPath: /app/secrets
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: docker-sock
+          hostPath:
+            path: /var/run/docker.sock
+            type: Socket
+        - name: secrets-volume
+          secret:
+            secretName: secureguard-github-key
+        - name: tmp
+          emptyDir: {}
+
+---
+# ============================================================
+# Deployment — worker-remediation (Celery: remediation, etc.)
+# ============================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: secureguard-worker-remediation
+  namespace: secureguard
+  labels:
+    app: secureguard-worker-remediation
+    app.kubernetes.io/component: worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: secureguard-worker-remediation
+  template:
+    metadata:
+      labels:
+        app: secureguard-worker-remediation
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+        - name: worker-remediation
+          image: ghcr.io/OWNER/secureguard-backend:latest
+          imagePullPolicy: Always
+          command:
+            - celery
+            - -A
+            - app.workers.celery_app
+            - worker
+            - --queues
+            - remediation,testing,reporting,governance
+            - --concurrency
+            - "2"
+            - --loglevel
+            - info
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+          envFrom:
+            - secretRef:
+                name: secureguard-secrets
+            - configMapRef:
+                name: secureguard-config
+          securityContext:
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: secrets-volume
+              mountPath: /app/secrets
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: secrets-volume
+          secret:
+            secretName: secureguard-github-key
+        - name: tmp
+          emptyDir: {}
+
+---
+# ============================================================
+# Service — backend
+# ============================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend-svc
+  namespace: secureguard
+  labels:
+    app: secureguard-backend
+spec:
+  type: ClusterIP
+  selector:
+    app: secureguard-backend
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+      protocol: TCP
+
+---
+# ============================================================
+# Service — frontend
+# ============================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend-svc
+  namespace: secureguard
+  labels:
+    app: secureguard-frontend
+spec:
+  type: ClusterIP
+  selector:
+    app: secureguard-frontend
+  ports:
+    - name: http
+      port: 3000
+      targetPort: 3000
+      protocol: TCP
+
+---
+# ============================================================
+# HorizontalPodAutoscaler — worker-sast
+# ============================================================
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: worker-sast-hpa
+  namespace: secureguard
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: secureguard-worker-sast
+  minReplicas: 1
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+
+---
+# ============================================================
+# NetworkPolicy — deny all por defecto (whitelist explicita)
+# ============================================================
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: secureguard
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+
+---
+# Permitir trafico interno entre pods del namespace
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-internal
+  namespace: secureguard
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: secureguard
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: secureguard
+
+---
+# Permitir salida a internet para APIs externas (GitHub, Anthropic, Slack)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-external-apis
+  namespace: secureguard
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: backend
+  policyTypes:
+    - Egress
+  egress:
+    # GitHub API (api.github.com) — HTTPS
+    - ports:
+        - port: 443
+          protocol: TCP
+    # DNS resolution
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+
+---
+# Permitir ingress al backend desde nginx/ingress-controller
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-to-backend
+  namespace: secureguard
+spec:
+  podSelector:
+    matchLabels:
+      app: secureguard-backend
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ingress-nginx
+      ports:
+        - port: 8000
+          protocol: TCP
+
+---
+# ============================================================
+# PodDisruptionBudget — backend
+# ============================================================
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: backend-pdb
+  namespace: secureguard
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: secureguard-backend

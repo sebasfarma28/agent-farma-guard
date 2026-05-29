@@ -1,0 +1,132 @@
+name: Trigger SecureGuard Scan
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: "Full repository name (org/repo)"
+        required: true
+        type: string
+      branch:
+        description: "Branch to scan"
+        required: false
+        default: "main"
+        type: string
+      scan_type:
+        description: "Type of scan to run"
+        required: false
+        default: "full"
+        type: choice
+        options:
+          - full
+          - sast
+          - secrets
+          - dependencies
+
+  workflow_call:
+    inputs:
+      repository:
+        description: "Full repository name (org/repo)"
+        required: true
+        type: string
+      branch:
+        description: "Branch to scan"
+        required: false
+        default: "main"
+        type: string
+      scan_type:
+        description: "Type of scan to run"
+        required: false
+        default: "full"
+        type: string
+    secrets:
+      SECUREGUARD_API_URL:
+        required: true
+      SECUREGUARD_API_KEY:
+        required: true
+
+jobs:
+  trigger-scan:
+    name: Register and Trigger SecureGuard Scan
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Validate inputs
+        run: |
+          if [[ -z "${{ inputs.repository }}" ]]; then
+            echo "ERROR: repository input is required"
+            exit 1
+          fi
+          echo "Triggering scan for: ${{ inputs.repository }} @ ${{ inputs.branch }}"
+
+      - name: Register repository and trigger scan
+        uses: actions/github-script@v7
+        env:
+          SECUREGUARD_API_URL: ${{ secrets.SECUREGUARD_API_URL }}
+          SECUREGUARD_API_KEY: ${{ secrets.SECUREGUARD_API_KEY }}
+        with:
+          script: |
+            const apiUrl = process.env.SECUREGUARD_API_URL;
+            const apiKey = process.env.SECUREGUARD_API_KEY;
+            const repository = '${{ inputs.repository }}';
+            const branch = '${{ inputs.branch }}';
+            const scanType = '${{ inputs.scan_type }}';
+
+            if (!apiUrl || !apiKey) {
+              core.setFailed('SECUREGUARD_API_URL and SECUREGUARD_API_KEY secrets are required');
+              return;
+            }
+
+            // Encode repo name for URL path (replace / with %2F)
+            const repoEncoded = encodeURIComponent(repository);
+
+            core.info(`Triggering ${scanType} scan for ${repository} on branch ${branch}`);
+
+            const response = await fetch(
+              `${apiUrl}/api/v1/repositories/${repoEncoded}/scan`,
+              {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'Authorization': `Bearer ${apiKey}`,
+                  'X-GitHub-Action': 'true',
+                },
+                body: JSON.stringify({
+                  branch: branch,
+                  scan_type: scanType,
+                  triggered_by: 'github-actions',
+                  workflow_run_id: context.runId.toString(),
+                  repository: repository,
+                }),
+              }
+            );
+
+            if (!response.ok) {
+              const errorText = await response.text();
+              core.setFailed(`SecureGuard API returned ${response.status}: ${errorText}`);
+              return;
+            }
+
+            const result = await response.json();
+            core.info(`Scan triggered successfully. Scan ID: ${result.scan_id}`);
+            core.setOutput('scan_id', result.scan_id);
+            core.setOutput('scan_url', `${apiUrl}/scans/${result.scan_id}`);
+
+            if (result.scan_url) {
+              core.summary
+                .addHeading('SecureGuard Scan Triggered')
+                .addTable([
+                  [{data: 'Repository', header: true}, {data: 'Branch', header: true}, {data: 'Scan Type', header: true}, {data: 'Scan ID', header: true}],
+                  [repository, branch, scanType, result.scan_id]
+                ])
+                .addLink('View Scan Results', result.scan_url)
+                .write();
+            }
+
+      - name: Report scan status
+        if: always()
+        run: |
+          echo "Scan trigger completed."
+          echo "Repository: ${{ inputs.repository }}"
+          echo "Branch: ${{ inputs.branch }}"
+          echo "Scan Type: ${{ inputs.scan_type }}"
